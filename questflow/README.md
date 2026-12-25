@@ -63,3 +63,25 @@ production. The GKE deployment, Cloud SQL, Redis TLS, GCS, administrative
 bootstrap, network access policy and live payment integration have not yet
 been verified by this repository. Billing behavior and upstream dependencies
 must be validated before production traffic is enabled.
+
+## Entitlement dates in the dashboard
+
+The customer overview, subscriptions page and plan subscriptions table can
+show an active Dev tier's entitlement expiry in the End date column. A second
+line identifies the entitlement time in UTC+8. The full subscription name
+remains available to the API, search and edit actions.
+
+This is a presentation-only fallback for a validated, dated tier label.
+Native dates take priority. Older records become eligible when their labels
+are refreshed. An undated or unrecognized label, a usage subscription or a
+mismatched customer keeps the standard display. Never infer an expiry from a
+billing cycle or write this label back as a scheduled termination.
+
+After applying the fork patch and installing the frontend dependencies, run
+the focused regressions from the front directory with the following command.
+
+```sh
+pnpm test --runInBand --runTestsByPath \
+  src/components/subscriptions/__tests__/TierExpiry.test.tsx \
+  src/components/customers/overview/__tests__/CustomerSubscriptionsList.test.tsx
+```

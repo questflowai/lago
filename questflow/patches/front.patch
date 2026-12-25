@@ -296,3 +296,692 @@ index 2c2dd57..9c6b969 100644
        NANGO_PUBLIC_KEY: JSON.stringify(env.NANGO_PUBLIC_KEY),
        SENTRY_DSN: JSON.stringify(env.SENTRY_DSN),
        LAGO_DISABLE_PDF_GENERATION: JSON.stringify(env.LAGO_DISABLE_PDF_GENERATION),
+diff --git a/src/components/customers/overview/CustomerSubscriptionsList.tsx b/src/components/customers/overview/CustomerSubscriptionsList.tsx
+index b4e2b17..9e03004 100644
+--- a/src/components/customers/overview/CustomerSubscriptionsList.tsx
++++ b/src/components/customers/overview/CustomerSubscriptionsList.tsx
+@@ -7,6 +7,7 @@ import { Status, StatusProps, StatusType } from '~/components/designSystem/Statu
+ import { Typography } from '~/components/designSystem/Typography'
+ import { PageSectionTitle } from '~/components/layouts/Section'
+ import { SubscriptionsList } from '~/components/subscriptions/SubscriptionsList'
++import { TierExpiryDate } from '~/components/subscriptions/TierExpiry'
+ import { TimezoneDate } from '~/components/TimezoneDate'
+ import { getIntervalTranslationKey } from '~/core/constants/form'
+ import { DEFAULT_PAGE_SIZE } from '~/core/constants/pagination'
+@@ -42,6 +43,7 @@ gql`
+         endingAt
+         terminatedAt
+         plan {
++          code
+           id
+           isOverridden
+           amountCurrency
+@@ -135,6 +137,7 @@ export const CustomerSubscriptionsList = ({
+         >
+           <SubscriptionsList
+             name="customer-subscriptions"
++            customerExternalId={customerExternalId}
+             subscriptions={subscriptions}
+             customerId={customerId}
+             customerTimezone={customerTimezone}
+@@ -159,7 +162,7 @@ export const CustomerSubscriptionsList = ({
+                 key: 'name',
+                 maxSpace: true,
+                 title: translate('text_6253f11816f710014600b9ed'),
+-                content: ({ name, isDowngrade, isScheduled }) => (
++                content: ({ name, tierExpiry, isDowngrade, isScheduled }) => (
+                   <>
+                     <div
+                       className={tw('relative flex items-center gap-3', {
+@@ -169,7 +172,7 @@ export const CustomerSubscriptionsList = ({
+                       {isDowngrade && <Icon name="arrow-indent" />}
+
+                       <Typography variant="bodyHl" color="grey700">
+-                        {name}
++                        {tierExpiry?.compactName ?? name}
+                       </Typography>
+
+                       {isDowngrade && <Status type={StatusType.default} label="downgrade" />}
+@@ -216,8 +219,10 @@ export const CustomerSubscriptionsList = ({
+               {
+                 key: 'endingAt',
+                 title: translate('text_65201c5a175a4b0238abf2a0'),
+-                content: ({ endingAt, status, terminatedAt, customer }) =>
+-                  endingAt || terminatedAt ? (
++                content: ({ endingAt, status, terminatedAt, customer, tierExpiry }) => {
++                  if (tierExpiry) return <TierExpiryDate expiry={tierExpiry} />
++
++                  return endingAt || terminatedAt ? (
+                     <TimezoneDate
+                       mainTypographyProps={{ variant: 'body', color: 'grey600', noWrap: true }}
+                       date={status === StatusTypeEnum.Terminated ? terminatedAt : endingAt}
+@@ -225,7 +230,8 @@ export const CustomerSubscriptionsList = ({
+                     />
+                   ) : (
+                     <Typography>-</Typography>
+-                  ),
++                  )
++                },
+               },
+             ]}
+           />
+diff --git a/src/components/customers/overview/__tests__/CustomerSubscriptionsList.test.tsx b/src/components/customers/overview/__tests__/CustomerSubscriptionsList.test.tsx
+new file mode 100644
+index 0000000..fae32a1
+--- /dev/null
++++ b/src/components/customers/overview/__tests__/CustomerSubscriptionsList.test.tsx
+@@ -0,0 +1,86 @@
++import { screen } from '@testing-library/react'
++
++import { StatusTypeEnum } from '~/generated/graphql'
++import { render } from '~/test-utils'
++
++import { CustomerSubscriptionsList } from '../CustomerSubscriptionsList'
++
++const customer = 'qf_shared_dev_' + '1'.repeat(24)
++const mockSubscriptions = [
++  { id: 'gift', channel: 'grant', title: 'Pro · 赠送', date: '2032-06-15 08:08:08', plan: 'pro' },
++  { id: 'paid', channel: 'web', title: 'Max 月付 · Web', date: '2032-02-29 23:06:07', plan: 'max' },
++].map(({ id, channel, title, date, plan }) => ({
++  id,
++  externalId: customer + ':tier:' + channel + ':' + '2'.repeat(24),
++  name: title + ' · 到期 ' + date + ' UTC+8 · #11111111',
++  status: StatusTypeEnum.Active,
++  plan: {
++    id,
++    code: 'qf_shared_dev_qf_t_' + plan + '_monthly_' + '3'.repeat(32),
++    interval: 'monthly',
++    name: 'Plan',
++  },
++  endingAt: null,
++  terminatedAt: null,
++}))
++
++jest.mock('react-router', () => ({
++  ...jest.requireActual('react-router'),
++  useParams: () => ({ customerId: 'customer', organizationSlug: 'questflow-dev' }),
++}))
++jest.mock('~/generated/graphql', () => ({
++  ...jest.requireActual('~/generated/graphql'),
++  useGetCustomerSubscriptionForListQuery: () => ({
++    data: {
++      subscriptions: {
++        collection: mockSubscriptions,
++        metadata: { currentPage: 1, totalPages: 1, totalCount: 2 },
++      },
++    },
++    loading: false,
++  }),
++}))
++jest.mock('~/hooks/core/useInternationalization', () => ({
++  ...jest.requireActual('~/hooks/core/useInternationalization'),
++  useInternationalization: () => ({
++    translate: (key: string) => (key === 'text_65201c5a175a4b0238abf2a0' ? 'End date' : key),
++  }),
++}))
++jest.mock('~/hooks/usePermissions', () => ({
++  usePermissions: () => ({ hasPermissions: () => false }),
++}))
++jest.mock('~/hooks/useSubscriptionPermissionsActions', () => ({
++  useSubscriptionPermissionsActions: () => ({ isStatusEditable: () => true }),
++}))
++jest.mock('~/components/customers/subscriptions/TerminateCustomerSubscriptionDialog', () => ({
++  useTerminateCustomerSubscriptionDialog: () => ({
++    openTerminateCustomerSubscriptionDialog: jest.fn(),
++  }),
++}))
++
++describe('Customer overview end date', () => {
++  it('puts each entitlement in its own End date cell without mutating billing fields', () => {
++    render(<CustomerSubscriptionsList customerExternalId={customer} />)
++    const column = screen.getByRole('columnheader', { name: 'End date' }) as HTMLTableCellElement
++    const endCells = screen
++      .getAllByRole('row')
++      .map((row) => row.querySelectorAll('td')[column.cellIndex])
++      .filter(Boolean)
++
++    expect(endCells).toHaveLength(2)
++    expect(endCells[0]).toHaveTextContent('2032-06-15')
++    expect(endCells[0]).toHaveTextContent('08:08:08 UTC+8')
++    expect(endCells[1]).toHaveTextContent('2032-02-29')
++    expect(endCells[1]).toHaveTextContent('23:06:07 UTC+8')
++    expect(mockSubscriptions.map((s) => s.endingAt)).toEqual([null, null])
++  })
++
++  it('never presents a previous customer’s date when switching accounts', () => {
++    const { rerender } = render(<CustomerSubscriptionsList customerExternalId={customer} />)
++
++    expect(screen.getByText('2032-06-15')).toBeInTheDocument()
++    rerender(<CustomerSubscriptionsList customerExternalId={customer.replace('1111', '9999')} />)
++    expect(screen.queryByText('2032-06-15')).not.toBeInTheDocument()
++    expect(screen.queryByText('2032-02-29')).not.toBeInTheDocument()
++  })
++})
+diff --git a/src/components/plans/details/PlanSubscriptionList.tsx b/src/components/plans/details/PlanSubscriptionList.tsx
+index bb23ee2..01e16f8 100644
+--- a/src/components/plans/details/PlanSubscriptionList.tsx
++++ b/src/components/plans/details/PlanSubscriptionList.tsx
+@@ -1,5 +1,5 @@
+ import { gql } from '@apollo/client'
+-import { generatePath } from 'react-router'
++import { generatePath, useParams } from 'react-router'
+
+ import { computeCustomerInitials } from '~/components/customers/utils'
+ import { Avatar } from '~/components/designSystem/Avatar'
+@@ -8,6 +8,7 @@ import { Table } from '~/components/designSystem/Table/Table'
+ import { Typography } from '~/components/designSystem/Typography'
+ import { TypographyWithCopy } from '~/components/designSystem/TypographyWithCopy'
+ import { DetailsPage } from '~/components/layouts/DetailsPage'
++import { readTierExpiry, TierExpiryDate } from '~/components/subscriptions/TierExpiry'
+ import { DEFAULT_PAGE_SIZE } from '~/core/constants/pagination'
+ import { CustomerSubscriptionDetailsTabsOptionsEnum } from '~/core/constants/tabsOptions'
+ import { PLAN_SUBSCRIPTION_DETAILS_ROUTE } from '~/core/router/ObjectsRoutes'
+@@ -26,8 +27,13 @@ gql`
+       collection {
+         id
+         endingAt
++        terminatedAt
++        externalId
++        name
++        status
+         subscriptionAt
+         plan {
++          code
+           id
+           parent {
+             id
+@@ -50,6 +56,7 @@ gql`
+ `
+
+ const PlanSubscriptionList = ({ planCode }: { planCode?: string }) => {
++  const organizationSlug = useParams()?.organizationSlug
+   const { translate } = useInternationalization()
+   const {
+     data: subscriptionResult,
+@@ -161,11 +168,18 @@ const PlanSubscriptionList = ({ planCode }: { planCode?: string }) => {
+               key: 'endingAt',
+               title: translate('text_65201c5a175a4b0238abf2a0'),
+               minWidth: 150,
+-              content: ({ endingAt }) => (
+-                <Typography variant="body" color="grey700">
+-                  {!!endingAt ? intlFormatDateTime(endingAt).date : '-'}
+-                </Typography>
+-              ),
++              content: (row) => {
++                const expiry = readTierExpiry(organizationSlug, row.customer.externalId, row)
++
++                if (expiry) return <TierExpiryDate expiry={expiry} />
++                const { endingAt } = row
++
++                return (
++                  <Typography variant="body" color="grey700">
++                    {!!endingAt ? intlFormatDateTime(endingAt).date : '-'}
++                  </Typography>
++                )
++              },
+             },
+           ]}
+         />
+diff --git a/src/components/subscriptions/SubscriptionsList.tsx b/src/components/subscriptions/SubscriptionsList.tsx
+index 3124a68..119cab4 100644
+--- a/src/components/subscriptions/SubscriptionsList.tsx
++++ b/src/components/subscriptions/SubscriptionsList.tsx
+@@ -1,5 +1,5 @@
+ import { FC } from 'react'
+-import { generatePath } from 'react-router'
++import { generatePath, useParams } from 'react-router'
+
+ import { useTerminateCustomerSubscriptionDialog } from '~/components/customers/subscriptions/TerminateCustomerSubscriptionDialog'
+ import { StatusProps, StatusType } from '~/components/designSystem/Status'
+@@ -24,7 +24,10 @@ import { TranslateFunc, useInternationalization } from '~/hooks/core/useInternat
+ import { usePermissions } from '~/hooks/usePermissions'
+ import { useSubscriptionPermissionsActions } from '~/hooks/useSubscriptionPermissionsActions'
+
++import { readTierExpiry, TierExpiry } from './TierExpiry'
++
+ export type AnnotatedSubscription = {
++  tierExpiry?: TierExpiry
+   id: string
+   externalId?: Subscription['externalId']
+   name: Subscription['name']
+@@ -57,10 +60,14 @@ const annotateSubscriptions = (
+   {
+     customerTimezone,
+     customerId,
++    customerExternalId,
++    organizationSlug,
+     isStatusEditable,
+   }: {
+     customerTimezone?: TimezoneEnum
+     customerId?: string
++    customerExternalId?: string | null
++    organizationSlug?: string
+     isStatusEditable: (status: StatusTypeEnum | null | undefined) => boolean
+   },
+ ): AnnotatedSubscription[] => {
+@@ -87,6 +94,11 @@ const annotateSubscriptions = (
+     const isDowngrading = !!nextPlan && nextSubscriptionType === NextSubscriptionTypeEnum.Downgrade
+
+     const _sub = {
++      tierExpiry: readTierExpiry(
++        organizationSlug,
++        customerExternalId ?? customer?.externalId,
++        subscription,
++      ),
+       id,
+       externalId,
+       name: name || plan.name,
+@@ -262,16 +274,19 @@ const generateActionColumn = ({
+
+ interface SubscriptionsListProps extends Omit<TableProps<AnnotatedSubscription>, 'data'> {
+   subscriptions: Subscription[]
++  customerExternalId?: string | null
+   customerTimezone?: TimezoneEnum
+   customerId?: string
+ }
+
+ export const SubscriptionsList: FC<SubscriptionsListProps> = ({
+   subscriptions,
++  customerExternalId,
+   customerTimezone,
+   customerId,
+   ...tableProps
+ }) => {
++  const organizationSlug = useParams()?.organizationSlug
+   const { translate } = useInternationalization()
+   const { hasPermissions } = usePermissions()
+   const { isStatusEditable } = useSubscriptionPermissionsActions()
+@@ -279,6 +294,8 @@ export const SubscriptionsList: FC<SubscriptionsListProps> = ({
+   const { openTerminateCustomerSubscriptionDialog } = useTerminateCustomerSubscriptionDialog()
+
+   const annotatedSubscriptions = annotateSubscriptions(subscriptions, {
++    customerExternalId,
++    organizationSlug,
+     customerTimezone,
+     customerId,
+     isStatusEditable,
+diff --git a/src/components/subscriptions/TierExpiry.tsx b/src/components/subscriptions/TierExpiry.tsx
+new file mode 100644
+index 0000000..242a2c4
+--- /dev/null
++++ b/src/components/subscriptions/TierExpiry.tsx
+@@ -0,0 +1,75 @@
++import { Typography } from '~/components/designSystem/Typography'
++import { StatusTypeEnum, Subscription } from '~/generated/graphql'
++
++type TierRow = Pick<
++  Subscription,
++  'externalId' | 'name' | 'status' | 'endingAt' | 'terminatedAt'
++> & {
++  plan: Pick<Subscription['plan'], 'code'>
++}
++
++const sources = { web: 'Web', grant: '赠送', google: 'Google Play', apple: 'Apple' }
++const tiers = { free: '免费版', pro: 'Pro', max: 'Max' }
++
++// Only a display hint. Never put this value in endingAt, the Apollo cache or an edit form.
++// The current billing period and the plan interval do not establish the entitlement end.
++export const readTierExpiry = (
++  slug: string | undefined,
++  customerId: string | null | undefined,
++  row: TierRow,
++) => {
++  if (
++    slug !== 'questflow-dev' ||
++    row.status !== StatusTypeEnum.Active ||
++    row.endingAt ||
++    row.terminatedAt ||
++    !row.name
++  )
++    return
++
++  const id = /^qf_shared_dev_([a-f0-9]{24}):tier:(web|grant|apple|google):[a-f0-9]{24}$/.exec(
++    row.externalId,
++  )
++  const plan = /^qf_shared_dev_qf_t_(free|pro|max)_(monthly|yearly)_[a-f0-9]{32}$/.exec(
++    row.plan?.code,
++  )
++
++  if (!id || !plan || customerId !== 'qf_shared_dev_' + id[1]) return
++
++  const source = id[2] as keyof typeof sources
++  const tier = plan[1] as keyof typeof tiers
++
++  if (tier === 'free' && source === 'grant') return
++
++  const interval = plan[2] === 'monthly' ? ' 月付' : ' 年付'
++  const cycle = tier === 'free' || source === 'grant' ? '' : interval
++  const title = tiers[tier] + cycle + ' · ' + sources[source]
++  const suffix = ' · #' + id[1].slice(-8)
++  const match = / · 到期 ([1-9]\d{3}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2}) UTC\+8/.exec(row.name)
++
++  if (!match || row.name !== title + match[0] + suffix) return
++
++  // A round trip rejects rollover dates (Feb 30), 24:00 and invalid times in every browser zone.
++  const wallTime = match[1] + 'T' + match[2]
++  const parsed = new Date(wallTime + 'Z')
++
++  if (!Number.isFinite(+parsed) || parsed.toISOString() !== wallTime + '.000Z') return
++
++  return { date: match[1], time: match[2], compactName: title + suffix }
++}
++
++export type TierExpiry = NonNullable<ReturnType<typeof readTierExpiry>>
++
++export const TierExpiryDate = ({ expiry }: { expiry: TierExpiry }) => (
++  <time
++    dateTime={expiry.date + 'T' + expiry.time + '+08:00'}
++    className="flex flex-col whitespace-nowrap"
++  >
++    <Typography component="span" variant="body" color="grey700" noWrap>
++      {expiry.date}
++    </Typography>
++    <Typography component="span" variant="caption" color="grey600" noWrap>
++      {'权益到期 · ' + expiry.time + ' UTC+8'}
++    </Typography>
++  </time>
++)
+diff --git a/src/components/subscriptions/__tests__/TierExpiry.test.tsx b/src/components/subscriptions/__tests__/TierExpiry.test.tsx
+new file mode 100644
+index 0000000..cc15ab0
+--- /dev/null
++++ b/src/components/subscriptions/__tests__/TierExpiry.test.tsx
+@@ -0,0 +1,123 @@
++import { screen } from '@testing-library/react'
++
++import { StatusTypeEnum } from '~/generated/graphql'
++import { render } from '~/test-utils'
++
++import { readTierExpiry, TierExpiryDate } from '../TierExpiry'
++
++const org = 'questflow-dev'
++const customer = 'qf_shared_dev_' + 'a'.repeat(24)
++const sourceId = 'b'.repeat(24)
++const plan = (kind: string) => ({ code: 'qf_shared_dev_qf_t_' + kind + '_' + 'c'.repeat(32) })
++const label = (title: string, date = '2028-02-29 00:00:01') =>
++  title + ' · 到期 ' + date + ' UTC+8 · #aaaaaaaa'
++const row = {
++  externalId: customer + ':tier:grant:' + sourceId,
++  plan: plan('pro_monthly'),
++  status: StatusTypeEnum.Active,
++  name: label('Pro · 赠送'),
++  endingAt: null,
++  terminatedAt: null,
++}
++
++describe('Entitlement dates are scoped to matching subscription rows', () => {
++  it.each([
++    ['grant', 'pro_monthly', 'Pro · 赠送'],
++    ['grant', 'max_yearly', 'Max · 赠送'],
++    ['web', 'free_monthly', '免费版 · Web'],
++    ['web', 'pro_yearly', 'Pro 年付 · Web'],
++    ['web', 'max_monthly', 'Max 月付 · Web'],
++    ['apple', 'pro_monthly', 'Pro 月付 · Apple'],
++    ['google', 'max_yearly', 'Max 年付 · Google Play'],
++  ])('shows %s %s with its own clock and offset', (channel, kind, title) => {
++    const expiry = readTierExpiry(org, customer, {
++      ...row,
++      externalId: customer + ':tier:' + channel + ':' + sourceId,
++      name: label(title),
++      plan: plan(kind),
++    })
++
++    expect(expiry).toEqual({
++      compactName: title + ' · #aaaaaaaa',
++      date: '2028-02-29',
++      time: '00:00:01',
++    })
++  })
++
++  it.each([undefined, 'questflow', 'questflow-dev-other', 'production'])(
++    'ignores organization %s',
++    (slug) => {
++      expect(readTierExpiry(slug, customer, row)).toBeUndefined()
++    },
++  )
++
++  it.each([undefined, null, '', customer.replace('aaaa', 'ffff')])(
++    'rejects mismatched customer %s',
++    (id) => {
++      expect(readTierExpiry(org, id, row)).toBeUndefined()
++    },
++  )
++
++  it.each([
++    { endingAt: '2028-02-28T10:00:00Z' },
++    { terminatedAt: '2028-02-28T10:00:00Z' },
++    { status: StatusTypeEnum.Terminated },
++    { status: StatusTypeEnum.Canceled },
++    { status: StatusTypeEnum.Pending },
++    { status: StatusTypeEnum.Incomplete },
++    { status: null },
++    { externalId: customer + ':usage' },
++    { externalId: customer + ':free' },
++    { externalId: row.externalId + '0' },
++    { externalId: row.externalId.replace('grant', 'web') },
++    { plan: plan('max_monthly') },
++    { plan: plan('free_monthly') },
++    { plan: plan('pro_weekly') },
++    { plan: { code: 'other' } },
++    { name: 'qf:v1:' + 'a'.repeat(32) },
++    { name: 'Pro · 赠送 · #aaaaaaaa' },
++    { name: row.name.replace('#aaaaaaaa', '#bbbbbbbb') },
++    { name: null },
++    { name: row.name + ' extra' },
++    { name: row.name.replace('UTC+8', 'UTC+9') },
++  ])('preserves native behavior for %j', (patch) => {
++    expect(readTierExpiry(org, customer, { ...row, ...patch })).toBeUndefined()
++  })
++
++  it.each([
++    '2027-02-29 02:30:00',
++    '2028-02-30 00:00:00',
++    '2027-13-01 00:00:00',
++    '2027-01-01 24:00:00',
++    '2027-03-01 23:60:10',
++    '2027-03-01 23:59:60',
++  ])('rejects invalid clock %s', (date) => {
++    expect(
++      readTierExpiry(org, customer, { ...row, name: label('Pro · 赠送', date) }),
++    ).toBeUndefined()
++  })
++
++  it('reflects renewal on the same ID without caching, shifting time zones or changing the source', () => {
++    const original = Object.freeze({ ...row })
++    const initial = readTierExpiry(org, customer, original)
++    const renewed = readTierExpiry(org, customer, {
++      ...original,
++      name: label('Pro · 赠送', '2028-03-31 23:59:59'),
++    })
++
++    if (!initial || !renewed) throw new Error('Expected dates')
++    const { rerender } = render(<TierExpiryDate expiry={initial} />)
++
++    expect(screen.getByText(initial.date).closest('time')).toHaveAttribute(
++      'datetime',
++      '2028-02-29T00:00:01+08:00',
++    )
++    rerender(<TierExpiryDate expiry={renewed} />)
++    expect(screen.queryByText(initial.date)).not.toBeInTheDocument()
++    expect(screen.getByText(renewed.date).closest('time')).toHaveAttribute(
++      'datetime',
++      '2028-03-31T23:59:59+08:00',
++    )
++    expect(original).toEqual(row)
++  })
++})
+diff --git a/src/generated/graphql.tsx b/src/generated/graphql.tsx
+index c1a5f71..e9010fc 100644
+--- a/src/generated/graphql.tsx
++++ b/src/generated/graphql.tsx
+@@ -14358,7 +14358,7 @@ export type GetCustomerSubscriptionForListQueryVariables = Exact<{
+ }>;
+
+
+-export type GetCustomerSubscriptionForListQuery = { __typename?: 'Query', subscriptions: { __typename?: 'SubscriptionCollection', collection: Array<{ __typename?: 'Subscription', id: string, status?: StatusTypeEnum | null, startedAt?: any | null, nextSubscriptionAt?: any | null, nextSubscriptionType?: NextSubscriptionTypeEnum | null, name?: string | null, nextName?: string | null, externalId: string, subscriptionAt?: any | null, endingAt?: any | null, terminatedAt?: any | null, plan: { __typename?: 'Plan', id: string, isOverridden: boolean, amountCurrency: CurrencyEnum, name: string, interval?: PlanInterval | null, payInAdvance?: boolean | null, parent?: { __typename?: 'Plan', id: string } | null }, nextPlan?: { __typename?: 'Plan', id: string, name: string, code: string, interval?: PlanInterval | null } | null, nextSubscription?: { __typename?: 'Subscription', id: string, name?: string | null, externalId: string, status?: StatusTypeEnum | null } | null }>, metadata: { __typename?: 'CollectionMetadata', currentPage: number, totalPages: number, totalCount: number } } };
++export type GetCustomerSubscriptionForListQuery = { __typename?: 'Query', subscriptions: { __typename?: 'SubscriptionCollection', collection: Array<{ __typename?: 'Subscription', id: string, status?: StatusTypeEnum | null, startedAt?: any | null, nextSubscriptionAt?: any | null, nextSubscriptionType?: NextSubscriptionTypeEnum | null, name?: string | null, nextName?: string | null, externalId: string, subscriptionAt?: any | null, endingAt?: any | null, terminatedAt?: any | null, plan: { __typename?: 'Plan', code: string, id: string, isOverridden: boolean, amountCurrency: CurrencyEnum, name: string, interval?: PlanInterval | null, payInAdvance?: boolean | null, parent?: { __typename?: 'Plan', id: string } | null }, nextPlan?: { __typename?: 'Plan', id: string, name: string, code: string, interval?: PlanInterval | null } | null, nextSubscription?: { __typename?: 'Subscription', id: string, name?: string | null, externalId: string, status?: StatusTypeEnum | null } | null }>, metadata: { __typename?: 'CollectionMetadata', currentPage: number, totalPages: number, totalCount: number } } };
+
+ export type EditCustomerIssuingDatePolicyDialogFragment = { __typename?: 'Customer', id: string, invoiceGracePeriod?: number | null, externalId: string, billingConfiguration?: { __typename?: 'CustomerBillingConfiguration', subscriptionInvoiceIssuingDateAdjustment?: CustomerSubscriptionInvoiceIssuingDateAdjustmentEnum | null, subscriptionInvoiceIssuingDateAnchor?: CustomerSubscriptionInvoiceIssuingDateAnchorEnum | null } | null };
+
+@@ -15013,7 +15013,7 @@ export type GetSubscribtionsForPlanDetailsQueryVariables = Exact<{
+ }>;
+
+
+-export type GetSubscribtionsForPlanDetailsQuery = { __typename?: 'Query', subscriptions: { __typename?: 'SubscriptionCollection', collection: Array<{ __typename?: 'Subscription', id: string, endingAt?: any | null, subscriptionAt?: any | null, plan: { __typename?: 'Plan', id: string, parent?: { __typename?: 'Plan', id: string } | null }, customer: { __typename?: 'Customer', id: string, name?: string | null, displayName: string, externalId: string } }>, metadata: { __typename?: 'CollectionMetadata', currentPage: number, totalPages: number, totalCount: number } } };
++export type GetSubscribtionsForPlanDetailsQuery = { __typename?: 'Query', subscriptions: { __typename?: 'SubscriptionCollection', collection: Array<{ __typename?: 'Subscription', id: string, endingAt?: any | null, terminatedAt?: any | null, externalId: string, name?: string | null, status?: StatusTypeEnum | null, subscriptionAt?: any | null, plan: { __typename?: 'Plan', code: string, id: string, parent?: { __typename?: 'Plan', id: string } | null }, customer: { __typename?: 'Customer', id: string, name?: string | null, displayName: string, externalId: string } }>, metadata: { __typename?: 'CollectionMetadata', currentPage: number, totalPages: number, totalCount: number } } };
+
+ export type FeatureEntitlementPrivilegeForPlanFragment = { __typename?: 'PlanEntitlementPrivilegeObject', code: string, name?: string | null, value: string, valueType: PrivilegeValueTypeEnum, config: { __typename?: 'PrivilegeConfigObject', selectOptions?: Array<string> | null } };
+
+@@ -17233,7 +17233,7 @@ export type PlansQueryVariables = Exact<{
+
+ export type PlansQuery = { __typename?: 'Query', plans: { __typename?: 'PlanCollection', metadata: { __typename?: 'CollectionMetadata', currentPage: number, totalPages: number, totalCount: number }, collection: Array<{ __typename?: 'Plan', id: string, name: string, code: string, chargesCount: number, activeSubscriptionsCount: number, createdAt: any, draftInvoicesCount: number }> } };
+
+-export type SubscriptionForSubscriptionsListFragment = { __typename?: 'Subscription', id: string, status?: StatusTypeEnum | null, startedAt?: any | null, nextSubscriptionAt?: any | null, nextSubscriptionType?: NextSubscriptionTypeEnum | null, name?: string | null, nextName?: string | null, externalId: string, subscriptionAt?: any | null, endingAt?: any | null, terminatedAt?: any | null, billingEntityId?: string | null, customer: { __typename?: 'Customer', id: string, name?: string | null, displayName: string, applicableTimezone: TimezoneEnum, billingEntity: { __typename?: 'BillingEntity', id: string, code: string, name: string } }, plan: { __typename?: 'Plan', id: string, isOverridden: boolean, payInAdvance?: boolean | null, amountCurrency: CurrencyEnum, name: string, interval?: PlanInterval | null }, nextPlan?: { __typename?: 'Plan', id: string, name: string, code: string, interval?: PlanInterval | null } | null, nextSubscription?: { __typename?: 'Subscription', id: string, name?: string | null, externalId: string, status?: StatusTypeEnum | null } | null };
++export type SubscriptionForSubscriptionsListFragment = { __typename?: 'Subscription', id: string, status?: StatusTypeEnum | null, startedAt?: any | null, nextSubscriptionAt?: any | null, nextSubscriptionType?: NextSubscriptionTypeEnum | null, name?: string | null, nextName?: string | null, externalId: string, subscriptionAt?: any | null, endingAt?: any | null, terminatedAt?: any | null, billingEntityId?: string | null, customer: { __typename?: 'Customer', externalId: string, id: string, name?: string | null, displayName: string, applicableTimezone: TimezoneEnum, billingEntity: { __typename?: 'BillingEntity', id: string, code: string, name: string } }, plan: { __typename?: 'Plan', code: string, id: string, isOverridden: boolean, payInAdvance?: boolean | null, amountCurrency: CurrencyEnum, name: string, interval?: PlanInterval | null }, nextPlan?: { __typename?: 'Plan', id: string, name: string, code: string, interval?: PlanInterval | null } | null, nextSubscription?: { __typename?: 'Subscription', id: string, name?: string | null, externalId: string, status?: StatusTypeEnum | null } | null };
+
+ export type GetSubscriptionsListQueryVariables = Exact<{
+   limit?: InputMaybe<Scalars['Int']['input']>;
+@@ -17248,7 +17248,7 @@ export type GetSubscriptionsListQueryVariables = Exact<{
+ }>;
+
+
+-export type GetSubscriptionsListQuery = { __typename?: 'Query', subscriptions: { __typename?: 'SubscriptionCollection', collection: Array<{ __typename?: 'Subscription', id: string, status?: StatusTypeEnum | null, startedAt?: any | null, nextSubscriptionAt?: any | null, nextSubscriptionType?: NextSubscriptionTypeEnum | null, name?: string | null, nextName?: string | null, externalId: string, subscriptionAt?: any | null, endingAt?: any | null, terminatedAt?: any | null, billingEntityId?: string | null, customer: { __typename?: 'Customer', id: string, name?: string | null, displayName: string, applicableTimezone: TimezoneEnum, billingEntity: { __typename?: 'BillingEntity', id: string, code: string, name: string } }, plan: { __typename?: 'Plan', id: string, isOverridden: boolean, payInAdvance?: boolean | null, amountCurrency: CurrencyEnum, name: string, interval?: PlanInterval | null }, nextPlan?: { __typename?: 'Plan', id: string, name: string, code: string, interval?: PlanInterval | null } | null, nextSubscription?: { __typename?: 'Subscription', id: string, name?: string | null, externalId: string, status?: StatusTypeEnum | null } | null }>, metadata: { __typename?: 'CollectionMetadata', currentPage: number, totalPages: number, totalCount: number } } };
++export type GetSubscriptionsListQuery = { __typename?: 'Query', subscriptions: { __typename?: 'SubscriptionCollection', collection: Array<{ __typename?: 'Subscription', id: string, status?: StatusTypeEnum | null, startedAt?: any | null, nextSubscriptionAt?: any | null, nextSubscriptionType?: NextSubscriptionTypeEnum | null, name?: string | null, nextName?: string | null, externalId: string, subscriptionAt?: any | null, endingAt?: any | null, terminatedAt?: any | null, billingEntityId?: string | null, customer: { __typename?: 'Customer', externalId: string, id: string, name?: string | null, displayName: string, applicableTimezone: TimezoneEnum, billingEntity: { __typename?: 'BillingEntity', id: string, code: string, name: string } }, plan: { __typename?: 'Plan', code: string, id: string, isOverridden: boolean, payInAdvance?: boolean | null, amountCurrency: CurrencyEnum, name: string, interval?: PlanInterval | null }, nextPlan?: { __typename?: 'Plan', id: string, name: string, code: string, interval?: PlanInterval | null } | null, nextSubscription?: { __typename?: 'Subscription', id: string, name?: string | null, externalId: string, status?: StatusTypeEnum | null } | null }>, metadata: { __typename?: 'CollectionMetadata', currentPage: number, totalPages: number, totalCount: number } } };
+
+ export type AdminAuditLogsQueryVariables = Exact<{
+   organizationIds?: InputMaybe<Array<Scalars['ID']['input']> | Scalars['ID']['input']>;
+@@ -24473,6 +24473,7 @@ export const SubscriptionForSubscriptionsListFragmentDoc = gql`
+   terminatedAt
+   billingEntityId
+   customer {
++    externalId
+     id
+     name
+     displayName
+@@ -24484,6 +24485,7 @@ export const SubscriptionForSubscriptionsListFragmentDoc = gql`
+     }
+   }
+   plan {
++    code
+     id
+     isOverridden
+     payInAdvance
+@@ -32525,6 +32527,7 @@ export const GetCustomerSubscriptionForListDocument = gql`
+       endingAt
+       terminatedAt
+       plan {
++        code
+         id
+         isOverridden
+         amountCurrency
+@@ -35007,8 +35010,13 @@ export const GetSubscribtionsForPlanDetailsDocument = gql`
+     collection {
+       id
+       endingAt
++      terminatedAt
++      externalId
++      name
++      status
+       subscriptionAt
+       plan {
++        code
+         id
+         parent {
+           id
+diff --git a/src/hooks/__tests__/usePermissionsInvoiceActions.test.ts b/src/hooks/__tests__/usePermissionsInvoiceActions.test.ts
+index ea55538..dcc7df1 100644
+--- a/src/hooks/__tests__/usePermissionsInvoiceActions.test.ts
++++ b/src/hooks/__tests__/usePermissionsInvoiceActions.test.ts
+@@ -22,6 +22,7 @@ jest.mock('~/core/apolloClient', () => ({
+     apiUrl: 'test',
+     lagoOauthProxyUrl: 'test',
+     disableSignUp: false,
++    disableSso: false,
+     appVersion: 'test',
+     sentryDsn: 'test',
+     nangoPublicKey: 'test',
+@@ -120,6 +121,7 @@ describe('usePermissionsInvoiceActions', () => {
+       apiUrl: 'test',
+       lagoOauthProxyUrl: 'test',
+       disableSignUp: false,
++      disableSso: false,
+       appVersion: 'test',
+       sentryDsn: 'test',
+       nangoPublicKey: 'test',
+@@ -202,6 +204,7 @@ describe('usePermissionsInvoiceActions', () => {
+         apiUrl: 'test',
+         lagoOauthProxyUrl: 'test',
+         disableSignUp: false,
++        disableSso: false,
+         appVersion: 'test',
+         sentryDsn: 'test',
+         nangoPublicKey: 'test',
+diff --git a/src/pages/SubscriptionsPage.tsx b/src/pages/SubscriptionsPage.tsx
+index 1fa1354..75a7df2 100644
+--- a/src/pages/SubscriptionsPage.tsx
++++ b/src/pages/SubscriptionsPage.tsx
+@@ -16,6 +16,7 @@ import { formatCountToMetadata } from '~/components/MainHeader/formatCountToMeta
+ import { MainHeader } from '~/components/MainHeader/MainHeader'
+ import { SearchInput } from '~/components/SearchInput'
+ import { SubscriptionsList } from '~/components/subscriptions/SubscriptionsList'
++import { TierExpiryDate } from '~/components/subscriptions/TierExpiry'
+ import { TimezoneDate } from '~/components/TimezoneDate'
+ import { SUBSCRIPTION_LIST_FILTER_PREFIX } from '~/core/constants/filters'
+ import { getIntervalTranslationKey } from '~/core/constants/form'
+@@ -41,6 +42,7 @@ gql`
+     terminatedAt
+     billingEntityId
+     customer {
++      externalId
+       id
+       name
+       displayName
+@@ -52,6 +54,7 @@ gql`
+       }
+     }
+     plan {
++      code
+       id
+       isOverridden
+       payInAdvance
+@@ -195,7 +198,7 @@ const SubscriptionsPage = () => {
+             {
+               key: 'name',
+               title: translate('text_6419c64eace749372fc72b0f'),
+-              content: ({ name, isDowngrade, isScheduled }) => (
++              content: ({ name, tierExpiry, isDowngrade, isScheduled }) => (
+                 <>
+                   <div
+                     className={tw('relative flex items-center gap-3', {
+@@ -204,7 +207,7 @@ const SubscriptionsPage = () => {
+                   >
+                     {isDowngrade && <Icon name="arrow-indent" />}
+                     <Typography variant="bodyHl" color="grey700" noWrap>
+-                      {name}
++                      {tierExpiry?.compactName ?? name}
+                     </Typography>
+                     {isDowngrade && <Status type={StatusType.default} label="downgrade" />}
+                     {isScheduled && <Status type={StatusType.default} label="scheduled" />}
+@@ -283,8 +286,10 @@ const SubscriptionsPage = () => {
+             {
+               key: 'endingAt',
+               title: translate('text_65201c5a175a4b0238abf2a0'),
+-              content: ({ endingAt, status, terminatedAt, customer }) =>
+-                endingAt || terminatedAt ? (
++              content: ({ endingAt, status, terminatedAt, customer, tierExpiry }) => {
++                if (tierExpiry) return <TierExpiryDate expiry={tierExpiry} />
++
++                return endingAt || terminatedAt ? (
+                   <TimezoneDate
+                     mainTypographyProps={{ variant: 'body', color: 'grey600', noWrap: true }}
+                     date={status === StatusTypeEnum.Terminated ? terminatedAt : endingAt}
+@@ -292,7 +297,8 @@ const SubscriptionsPage = () => {
+                   />
+                 ) : (
+                   <Typography>-</Typography>
+-                ),
++                )
++              },
+             },
+           ]}
+           actionColumnTooltip={() => translate('text_634687079be251fdb438338f')}
